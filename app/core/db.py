@@ -3,6 +3,7 @@
 import logging
 import os
 
+import psycopg
 from dotenv import load_dotenv
 from psycopg_pool import ConnectionPool
 
@@ -29,6 +30,35 @@ pool = ConnectionPool(
     max_size=10,
     timeout=5,
 )
+
+
+def _query(sql, params):
+    """プールの接続で SELECT を1本流し、全行を返す。
+
+    PostgreSQL が再起動すると(apt の更新で needrestart が再起動することがある)、プールに
+    残った接続は切れたままになり、それを引いた要求が失敗する。2026-12-02 には 3 秒の再起動の
+    あと、切れた接続を全部捨て終わるまで 10 回 500 を返した。
+
+    接続切れ(OperationalError)で失敗したら、pool.check() で待機中の接続をまとめて点検して
+    切れたものを捨て、1 回だけやり直す。流すのは読み取りだけなのでやり直しても害はない。
+
+    ConnectionPool の check= 引数(貸し出しのたびに確かめる)は使わない。切れた接続を見つける
+    たびに 1 秒・2 秒…と待ちを延ばすため、切れた接続が min_size 本あると timeout(5 秒)に
+    かかり、最初の要求が 5 秒待って失敗する(開発用 DB で確認)。
+    """
+
+    def run():
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                return cur.fetchall()
+
+    try:
+        return run()
+    except psycopg.OperationalError as e:
+        logger.warning(f"DB 接続が切れていたので、プールの接続を点検してやり直す: {e}")
+        pool.check()
+        return run()
 
 
 def fetch_pokemon_cards(card_ids):
@@ -61,11 +91,8 @@ def fetch_pokemon_cards(card_ids):
             missing_ids.append(card_id)
 
     if missing_ids:
-        with pool.connection() as conn:
-            with conn.cursor() as cur:
-                sql = "SELECT id, ability, attack FROM pokemon_cards WHERE id = ANY(%s)"
-                cur.execute(sql, (missing_ids,))
-                rows = cur.fetchall()
+        sql = "SELECT id, ability, attack FROM pokemon_cards WHERE id = ANY(%s)"
+        rows = _query(sql, (missing_ids,))
 
         for row in rows:
             value = (row[1], split_attacks(row[2]))
@@ -115,11 +142,8 @@ def fetch_acespec_ids():
     if cached is not None:
         return cached
 
-    with pool.connection() as conn:
-        with conn.cursor() as cur:
-            sql = "SELECT id FROM cards WHERE card_name LIKE %s"
-            cur.execute(sql, (f"%{ACESPEC_SUFFIX}%",))
-            acespec_ids = {row[0] for row in cur.fetchall()}
+    sql = "SELECT id FROM cards WHERE card_name LIKE %s"
+    acespec_ids = {row[0] for row in _query(sql, (f"%{ACESPEC_SUFFIX}%",))}
 
     acespec_ids_cache[_ACESPEC_IDS_CACHE_KEY] = acespec_ids
     logger.info(f"[acespec_ids] cache store count={len(acespec_ids)}")
