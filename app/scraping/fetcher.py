@@ -11,7 +11,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from app.core.constants import BASE_URL, FALLBACK_URL, is_valid_deck_code
-from app.scraping.parser import is_deck_not_found
+from app.scraping.parser import has_card_data, is_deck_not_found, page_title
 
 logger = logging.getLogger(__name__)
 
@@ -150,5 +150,16 @@ def fetch_deck_html(deck_code):
     if is_deck_not_found(res.text):
         logger.info(f"Deck code not found: {deck_code}")
         return JSONResponse(content={}, status_code=404)
+
+    # 混雑時・メンテナンス時のページなど、カード情報を含まないページは一時的な障害として 503 を返す
+    # (以前は解析まで進んで <script> の数の検査で 500 になっていた)。
+    # キャッシュ配信元に保存されたページが壊れているときは、取り込みバッチの cmd/check で見つけて
+    # cmd/add で取り直す。どのデッキか追えるよう、デッキコードと title を ERROR で残す。
+    if not has_card_data(res.text):
+        logger.error(
+            f"Deck result page has no card data: {deck_code} "
+            f"(url={res.url}, title={page_title(res.text)!r})"
+        )
+        return JSONResponse(content={}, status_code=503)
 
     return res

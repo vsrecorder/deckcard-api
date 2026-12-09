@@ -55,6 +55,28 @@ def is_deck_not_found(html_text):
     return all(marker in html_text for marker in _DECK_NOT_FOUND_MARKERS)
 
 
+# 正規のデッキ結果ページには、カードごとに `PCGDECK.searchItemName[番号]='…'` が並ぶ。
+# 公式サイトは混雑時(「ただいま、アクセスが集中しております。」)やメンテナンス時にも
+# HTTP 200 で別のページを返し、取り込みバッチがそれをキャッシュ配信元へ保存してしまうことがある
+# (2026-11-25 に 4 件保存され、<script> の数の検査で 500 を返し続けた)。
+# カード情報を含まないページは一時的な障害として扱えるよう、ここで見分ける。
+# 取り込みバッチ・core-apiserver の保存前の検査も同じ目印を使っている。
+_CARD_DATA_MARKER = "PCGDECK.searchItemName["
+
+_TITLE_PATTERN = re.compile(r"<title>(.*?)</title>", re.S)
+
+
+def has_card_data(html_text):
+    """デッキ結果ページとしてカード情報を含むか判定する。"""
+    return _CARD_DATA_MARKER in html_text
+
+
+def page_title(html_text):
+    """ログ用に HTML の title を取り出す(無ければ空文字)。"""
+    m = _TITLE_PATTERN.search(html_text)
+    return m.group(1).strip() if m else ""
+
+
 def parse_card_dicts(bs):
     """カード名辞書と画像辞書を抽出する。
 
